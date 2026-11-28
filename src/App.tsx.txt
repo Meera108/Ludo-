@@ -1,0 +1,458 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { soundEngine } from './audio/soundEngine.ts';
+import { GameHUD } from './components/GameHUD.tsx';
+import { LobbyOverlay } from './components/LobbyOverlay.tsx';
+import { StudioIntro } from './components/StudioIntro.tsx';
+import { initFacebookInstant, inviteViaFacebook } from './platform/fbInstant.ts';
+import { getWsUrl } from './shared/networkConfig.ts';
+import type {
+  ChatMessage,
+  ClientToServerMessage,
+  DeviceType,
+  LudoColor,
+  RoomSnapshot,
+  ServerToClientMessage,
+} from './shared/types.ts';
+
+function detectDeviceType(): DeviceType {
+  if (typeof window === 'undefined') return 'desktop';
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches;
+  const w = window.innerWidth;
+  if (coarse && w < 768) return 'mobile';
+  if (coarse || w < 1024) return w < 768 ? 'mobile' : 'tablet';
+  return 'desktop';
+}
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class GameErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  ErrorBoundaryState
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { hasError: true, message: error?.message || 'Unexpected error' };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex h-screen w-screen items-center justify-center bg-[#16110e] p-6 text-center">
+          <div className="max-w-md space-y-3 rounded-xl border border-white/10 bg-[#1d1510] p-6">
+            <h2 className="text-xl font-bold text-amber-400">Royal Ludo</h2>
+            <p className="text-sm text-zinc-300">
+              Something went wrong: {this.state.message}
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-zinc-950"
+            >
+              Reload Game
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function RoyalLudoApp() {
+  const deviceType = useMemo(() => detectDeviceType(), []);
+  const initialRoomCode = useMemo(() => {
+    if (typeof window === 'undefined') return '';
+    const params = new URLSearchParams(window.location.search);
+    return (params.get('room') || '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 8);
+  }, []);
+
+  const [showIntro, setShowIntro] = useState(true);
+  const [isInstantGame, setIsInstantGame] = useState(false);
+  const [fbPlayerName, setFbPlayerName] = useState<string | null>(null);
+  const [fbPlayerPhoto, setFbPlayerPhoto] = useState<string | null>(null);
+  const [fbContextRoom, setFbContextRoom] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [localPlayerId, setLocalPlayerId] = useState<string | null>(null);
+  const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [chatBubbles, setChatBubbles] = useState<Record<string, ChatMessage>>({});
+  const [pingMs, setPingMs] = useState(0);
+  const [diceRolling, setDiceRolling] = useState(false);
+  const [sfxEnabled, setSfxEnabled] = useState(true);
+  const [stepOverrides, setStepOverrides] = useState<Record<string, number>>({});
+  const [movingTokenKey, setMovingTokenKey] = useState<string | null>(null);
+  const [hopBoost, setHopBoost] = useState(false);
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const rollTimeoutRef = useRef<number | null>(null);
+  const moveTimersRef = useRef<number[]>([]);
+  const bubbleTimersRef = useRef<Record<string, number>>({});
+
+  const clearChatBubbles = useCallback(() => {
+    Object.values(bubbleTimersRef.current).forEach((id) => window.clearTimeout(id));
+    bubbleTimersRef.current = {};
+    setChatBubbles({});
+  }, []);
+
+  const clearMoveAnimations = useCallback(() => {
+    moveTimersRef.current.forEach((id) => window.clearTimeout(id));
+    moveTimersRef.current = [];
+    setStepOverrides({});
+    setMovingTokenKey(null);
+    setHopBoost(false);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void initFacebookInstant().then((res) => {
+      if (!active) return;
+      setIsInstantGame(res.isInstantGame);
+      if (res.playerName) setFbPlayerName(res.playerName);
+      if (res.playerPhoto) setFbPlayerPhoto(res.playerPhoto);
+      if (res.contextRoomCode) setFbContextRoom(res.contextRoomCode);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const sendWs = useCallback((msg: ClientToServerMessage) => {
+    const ws = wsRef.current;
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify(msg));
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (rollTimeoutRef.current) clearTimeout(rollTimeoutRef.current);
+      clearMoveAnimations();
+      clearChatBubbles();
+      wsRef.current?.close();
+    };
+  }, [clearMoveAnimations, clearChatBubbles]);
+
+  const handleServerMessage = useCallback((msg: ServerToClientMessage) => {
+    switch (msg.type) {
+      case 'pong': {
+        setPingMs(Math.max(1, Math.round(performance.now() - msg.t)));
+        break;
+      }
+      case 'room:joined': {
+        clearMoveAnimations();
+        clearChatBubbles();
+        setLocalPlayerId(msg.playerId);
+        setSnapshot(msg.snapshot);
+        setChatMessages(msg.chatHistory);
+        setConnecting(false);
+        setErrorMessage(null);
+        break;
+      }
+      case 'room:error': {
+        setConnecting(false);
+        setErrorMessage(msg.message);
+        break;
+      }
+      case 'state:snapshot': {
+        if (msg.snapshot.phase === 'WAITING') {
+          clearMoveAnimations();
+        }
+        setSnapshot(msg.snapshot);
+        break;
+      }
+      case 'event:dice_rolled': {
+        soundEngine.playDiceRoll();
+        setDiceRolling(true);
+        if (rollTimeoutRef.current) clearTimeout(rollTimeoutRef.current);
+        rollTimeoutRef.current = window.setTimeout(() => {
+          setDiceRolling(false);
+        }, 260);
+        break;
+      }
+      case 'event:token_moved': {
+        clearMoveAnimations();
+        const key = `${msg.color}-${msg.tokenIndex}`;
+        const victimKey = msg.captured
+          ? `${msg.captured.color}-${msg.captured.tokenIndex}`
+          : null;
+
+        const initialOverrides: Record<string, number> = {
+          [key]: msg.fromStep,
+        };
+        if (msg.captured && victimKey) {
+          initialOverrides[victimKey] = msg.captured.fromStep;
+        }
+        setStepOverrides(initialOverrides);
+        setMovingTokenKey(key);
+
+        const steps: number[] =
+          msg.fromStep === -1
+            ? [0]
+            : Array.from(
+                { length: Math.max(1, msg.toStep - msg.fromStep) },
+                (_, i) => msg.fromStep + i + 1,
+              );
+
+        const stepInterval = 145;
+        steps.forEach((stepVal, idx) => {
+          const tId = window.setTimeout(() => {
+            setStepOverrides((prev) => ({ ...prev, [key]: stepVal }));
+            setHopBoost(true);
+            soundEngine.playTokenMove(idx);
+
+            const landId = window.setTimeout(() => {
+              setHopBoost(false);
+            }, 85);
+            moveTimersRef.current.push(landId);
+
+            if (idx === steps.length - 1) {
+              if (msg.captured && victimKey) {
+                const capId = window.setTimeout(() => {
+                  soundEngine.playCapture();
+                  setStepOverrides((prev) => ({ ...prev, [victimKey]: -1 }));
+                }, 90);
+                moveTimersRef.current.push(capId);
+              } else if (msg.reachedHome) {
+                const homeId = window.setTimeout(() => {
+                  soundEngine.playHomeReached();
+                }, 90);
+                moveTimersRef.current.push(homeId);
+              }
+
+              const doneId = window.setTimeout(
+                () => {
+                  setStepOverrides({});
+                  setMovingTokenKey(null);
+                  setHopBoost(false);
+                },
+                msg.captured ? 240 : 110,
+              );
+              moveTimersRef.current.push(doneId);
+            }
+          }, idx * stepInterval + 16);
+          moveTimersRef.current.push(tId);
+        });
+        break;
+      }
+      case 'chat:message': {
+        setChatMessages((prev) => [...prev.slice(-39), msg.message]);
+        if (!msg.message.isSystem) {
+          const senderKey = msg.message.senderId;
+          const existingTimer = bubbleTimersRef.current[senderKey];
+          if (existingTimer) window.clearTimeout(existingTimer);
+
+          setChatBubbles((prev) => ({
+            ...prev,
+            [senderKey]: msg.message,
+          }));
+
+          bubbleTimersRef.current[senderKey] = window.setTimeout(() => {
+            setChatBubbles((prev) => {
+              if (prev[senderKey]?.id !== msg.message.id) return prev;
+              const next = { ...prev };
+              delete next[senderKey];
+              return next;
+            });
+            delete bubbleTimersRef.current[senderKey];
+          }, 4500);
+        }
+        break;
+      }
+    }
+  }, [clearMoveAnimations, clearChatBubbles]);
+
+  // Keyboard shortcut: Space to Roll Dice
+  useEffect(() => {
+    if (!snapshot) return;
+    const isInputFocused = () => {
+      const el = document.activeElement;
+      return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement;
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isInputFocused()) return;
+      if (e.code === 'Space' && !e.repeat) {
+        const me = snapshot.players.find((p) => p.id === localPlayerId);
+        if (
+          me &&
+          snapshot.phase === 'PLAYING' &&
+          snapshot.currentTurnColor === me.color &&
+          snapshot.turnPhase === 'ROLL' &&
+          !diceRolling
+        ) {
+          e.preventDefault();
+          sendWs({ type: 'ludo:roll' });
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [snapshot, localPlayerId, diceRolling, sendWs]);
+
+  // Ping loop
+  useEffect(() => {
+    if (!snapshot) return;
+    const timer = window.setInterval(() => {
+      sendWs({ type: 'ping', t: performance.now() });
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [snapshot, sendWs]);
+
+  const handleJoinRoom = useCallback(
+    (opts: {
+      name: string;
+      preferredColor: LudoColor;
+      avatarUrl?: string;
+      roomCode?: string;
+      createNew?: boolean;
+      maxPlayers?: 2 | 4;
+      fillBots?: boolean;
+      autoStart?: boolean;
+    }) => {
+      soundEngine.unlock();
+      setConnecting(true);
+      setErrorMessage(null);
+
+      if (wsRef.current) {
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+
+      const ws = new WebSocket(getWsUrl());
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        ws.send(
+          JSON.stringify({
+            type: 'room:join',
+            roomCode: opts.roomCode,
+            createNew: opts.createNew,
+            isPublic: !opts.createNew,
+            maxPlayers: opts.maxPlayers,
+            fillBots: opts.fillBots,
+            autoStart: opts.autoStart,
+            name: opts.name,
+            preferredColor: opts.preferredColor,
+            deviceType,
+            avatarUrl: opts.avatarUrl,
+          } satisfies ClientToServerMessage),
+        );
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const parsed = JSON.parse(String(ev.data)) as ServerToClientMessage;
+          handleServerMessage(parsed);
+        } catch {
+          // Ignore malformed packet
+        }
+      };
+
+      ws.onerror = () => {
+        setConnecting(false);
+        setErrorMessage('Could not connect to Ludo server.');
+      };
+
+      ws.onclose = () => {
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+          setSnapshot(null);
+          setLocalPlayerId(null);
+          setConnecting(false);
+        }
+      };
+    },
+    [deviceType, handleServerMessage],
+  );
+
+  const handleLeaveRoom = useCallback(() => {
+    wsRef.current?.close();
+    wsRef.current = null;
+    clearChatBubbles();
+    setSnapshot(null);
+    setLocalPlayerId(null);
+  }, [clearChatBubbles]);
+
+  const handleToggleSfx = useCallback(() => {
+    const next = !sfxEnabled;
+    setSfxEnabled(next);
+    soundEngine.setEnabled(next);
+  }, [sfxEnabled]);
+
+  if (showIntro) {
+    return <StudioIntro durationMs={3800} onComplete={() => setShowIntro(false)} />;
+  }
+
+  return (
+    <>
+      {!snapshot || !localPlayerId ? (
+        <LobbyOverlay
+          initialRoomCode={initialRoomCode || fbContextRoom || ''}
+          defaultPlayerName={fbPlayerName}
+          defaultPlayerPhoto={fbPlayerPhoto}
+          deviceType={deviceType}
+          connecting={connecting}
+          errorMessage={errorMessage}
+          onJoinRoom={handleJoinRoom}
+          onReplayIntro={() => {
+            soundEngine.unlock();
+            setShowIntro(true);
+          }}
+        />
+      ) : (
+        <GameHUD
+          snapshot={snapshot}
+          localPlayerId={localPlayerId}
+          pingMs={pingMs}
+          diceRolling={diceRolling}
+          sfxEnabled={sfxEnabled}
+          chatMessages={chatMessages}
+          chatBubbles={chatBubbles}
+          stepOverrides={stepOverrides}
+          movingTokenKey={movingTokenKey}
+          hopBoost={hopBoost}
+          isInstantGame={isInstantGame}
+          onFbInvite={() => {
+            void inviteViaFacebook(snapshot.roomCode);
+          }}
+          onSetMaxPlayers={(maxPlayers) =>
+            sendWs({ type: 'room:set_max_players', maxPlayers })
+          }
+          onFillBots={() => sendWs({ type: 'room:fill_bots' })}
+          onSelectColor={(color) => sendWs({ type: 'seat:select_color', color })}
+          onAddBot={(color) => sendWs({ type: 'seat:add_bot', color })}
+          onRemoveBot={(color) => sendWs({ type: 'seat:remove_bot', color })}
+          onStartGame={() => sendWs({ type: 'game:start' })}
+          onRestartGame={() => sendWs({ type: 'game:restart' })}
+          onRollDice={() => sendWs({ type: 'ludo:roll' })}
+          onMoveToken={(tokenIndex) => sendWs({ type: 'ludo:move', tokenIndex })}
+          onToggleSfx={handleToggleSfx}
+          onSendChat={(text) => sendWs({ type: 'chat:send', text })}
+          onLeaveRoom={handleLeaveRoom}
+        />
+      )}
+    </>
+  );
+}
+
+export default function App() {
+  return (
+    <GameErrorBoundary>
+      <RoyalLudoApp />
+    </GameErrorBoundary>
+  );
+}
