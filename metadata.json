@@ -1,0 +1,6 @@
+{
+  "name": "Vortex Arena",
+  "description": "Cross-platform multiplayer Royal Ludo board game with CPU bots and real-time table chat.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
