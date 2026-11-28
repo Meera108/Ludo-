@@ -1,0 +1,446 @@
+import React from 'react';
+import { Star } from 'lucide-react';
+import {
+  HOME_STRETCH_COORDS,
+  LUDO_COLORS,
+  STAR_ONLY_INDICES,
+  START_TRACK_INDEX,
+  TRACK_COORDS,
+  YARD_TOKEN_COORDS,
+  getTokenBoardCoord,
+} from '../shared/ludoConfig.ts';
+import type { ChatMessage, LudoColor, LudoPlayer, TurnPhase } from '../shared/types.ts';
+import { PlayerAvatar } from './PlayerAvatar.tsx';
+
+interface LudoBoardProps {
+  players: LudoPlayer[];
+  maxPlayers?: 2 | 4;
+  localColor: LudoColor | null;
+  currentTurnColor: LudoColor | null;
+  turnPhase: TurnPhase;
+  validTokenIndices: number[];
+  stepOverrides?: Record<string, number>;
+  movingTokenKey?: string | null;
+  hopBoost?: boolean;
+  chatBubbles?: Record<string, ChatMessage>;
+  onTokenClick: (tokenIndex: number) => void;
+}
+
+const HOME_STRETCH_CELL_COLOR = new Map<string, LudoColor>();
+(['red', 'green', 'yellow', 'blue'] as LudoColor[]).forEach((c) => {
+  HOME_STRETCH_COORDS[c].forEach(([col, row]) => {
+    HOME_STRETCH_CELL_COLOR.set(`${col},${row}`, c);
+  });
+});
+
+const START_CELL_COLOR = new Map<string, LudoColor>();
+(['red', 'green', 'yellow', 'blue'] as LudoColor[]).forEach((c) => {
+  const [col, row] = TRACK_COORDS[START_TRACK_INDEX[c]];
+  START_CELL_COLOR.set(`${col},${row}`, c);
+});
+
+const STAR_CELL_KEYS = new Set<string>();
+STAR_ONLY_INDICES.forEach((idx) => {
+  const [col, row] = TRACK_COORDS[idx];
+  STAR_CELL_KEYS.add(`${col},${row}`);
+});
+
+function isYardCell(col: number, row: number): LudoColor | null {
+  if (col < 6 && row < 6) return 'red';
+  if (col > 8 && row < 6) return 'green';
+  if (col > 8 && row > 8) return 'yellow';
+  if (col < 6 && row > 8) return 'blue';
+  return null;
+}
+
+function isCenterCell(col: number, row: number): boolean {
+  return col >= 6 && col <= 8 && row >= 6 && row <= 8;
+}
+
+export const LudoBoard: React.FC<LudoBoardProps> = ({
+  players,
+  maxPlayers = 4,
+  localColor,
+  currentTurnColor,
+  turnPhase,
+  validTokenIndices,
+  stepOverrides = {},
+  movingTokenKey = null,
+  hopBoost = false,
+  chatBubbles = {},
+  onTokenClick,
+}) => {
+  // Group active tokens by coordinate key to cleanly offset stacked tokens
+  const tokensWithPositions: Array<{
+    player: LudoPlayer;
+    tokenIndex: number;
+    step: number;
+    col: number;
+    row: number;
+    isValidMove: boolean;
+    isMoving: boolean;
+    stackIndex: number;
+    stackSize: number;
+  }> = [];
+
+  const cellBuckets = new Map<string, number>();
+  const rawTokens: Array<{
+    player: LudoPlayer;
+    tokenIndex: number;
+    step: number;
+    col: number;
+    row: number;
+    key: string;
+    isValidMove: boolean;
+    isMoving: boolean;
+  }> = [];
+
+  for (const player of players) {
+    const isMyTurnToMove =
+      player.color === localColor &&
+      player.color === currentTurnColor &&
+      turnPhase === 'MOVE';
+
+    player.tokens.forEach((serverStep, tokenIndex) => {
+      const tokenId = `${player.color}-${tokenIndex}`;
+      const step = stepOverrides[tokenId] ?? serverStep;
+      const [col, row] = getTokenBoardCoord(player.color, step, tokenIndex);
+      const key = `${col.toFixed(2)},${row.toFixed(2)}`;
+      cellBuckets.set(key, (cellBuckets.get(key) ?? 0) + 1);
+      rawTokens.push({
+        player,
+        tokenIndex,
+        step,
+        col,
+        row,
+        key,
+        isValidMove: isMyTurnToMove && validTokenIndices.includes(tokenIndex),
+        isMoving: movingTokenKey === tokenId,
+      });
+    });
+  }
+
+  const seenInBucket = new Map<string, number>();
+  for (const t of rawTokens) {
+    const stackSize = cellBuckets.get(t.key) ?? 1;
+    const stackIndex = seenInBucket.get(t.key) ?? 0;
+    seenInBucket.set(t.key, stackIndex + 1);
+    tokensWithPositions.push({
+      ...t,
+      stackIndex,
+      stackSize,
+    });
+  }
+
+  // Sort so moving and clickable valid tokens always render on top
+  tokensWithPositions.sort(
+    (a, b) =>
+      Number(a.isValidMove || a.isMoving) - Number(b.isValidMove || b.isMoving),
+  );
+
+  return (
+    <div className="relative aspect-square w-full max-w-[min(92vw,58vh)] sm:max-w-[min(78vw,66vh)] lg:max-w-[min(54vw,72vh)] rounded-2xl border-4 border-[#4d3221] bg-[#362216] p-2 sm:p-3 shadow-[0_24px_60px_rgba(0,0,0,0.65)]">
+      {/* Inner 15x15 Ivory Board Surface */}
+      <div className="relative h-full w-full overflow-hidden rounded-xl border-2 border-[#c2b296] bg-[#faf5e8]">
+        {/* 15x15 Track Cells */}
+        <div className="grid h-full w-full grid-cols-[repeat(15,minmax(0,1fr))] grid-rows-[repeat(15,minmax(0,1fr))]">
+          {Array.from({ length: 225 }).map((_, idx) => {
+            const row = Math.floor(idx / 15);
+            const col = idx % 15;
+            const key = `${col},${row}`;
+            const yard = isYardCell(col, row);
+            const center = isCenterCell(col, row);
+
+            if (yard || center) {
+              return <div key={key} className="pointer-events-none" />;
+            }
+
+            const stretchColor = HOME_STRETCH_CELL_COLOR.get(key);
+            const startColor = START_CELL_COLOR.get(key);
+            const isStar = STAR_CELL_KEYS.has(key);
+
+            let bgHex = '#faf5e8';
+            if (stretchColor) bgHex = LUDO_COLORS[stretchColor].hex;
+            else if (startColor) bgHex = LUDO_COLORS[startColor].hex;
+
+            return (
+              <div
+                key={key}
+                className="relative flex items-center justify-center border-[0.5px] border-[#cbbfa6]"
+                style={{ backgroundColor: bgHex }}
+              >
+                {(startColor || isStar) && (
+                  <Star
+                    className={`h-3/5 w-3/5 ${
+                      startColor ? 'text-white/95 fill-white/30' : 'text-[#8c7a5b] fill-[#d6c9ae]'
+                    }`}
+                    strokeWidth={2}
+                  />
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* 4 Corner Home Yards */}
+        {(
+          [
+            { color: 'red' as LudoColor, pos: 'top-0 left-0' },
+            { color: 'green' as LudoColor, pos: 'top-0 right-0' },
+            { color: 'yellow' as LudoColor, pos: 'bottom-0 right-0' },
+            { color: 'blue' as LudoColor, pos: 'bottom-0 left-0' },
+          ] as const
+        ).map(({ color, pos }) => {
+          const theme = LUDO_COLORS[color];
+          const isTurn = currentTurnColor === color;
+          const occupant = players.find((p) => p.color === color);
+          const isUnusedYard = maxPlayers === 2 && !occupant;
+
+          return (
+            <div
+              key={color}
+              className={`absolute ${pos} h-[40%] w-[40%] p-[6%] transition-all duration-200 ${
+                isUnusedYard ? 'opacity-50' : 'opacity-100'
+              }`}
+              style={{
+                backgroundColor: theme.hex,
+                boxShadow: isTurn ? 'inset 0 0 0 4px #fef08a' : 'inset 0 0 0 1px rgba(0,0,0,0.18)',
+              }}
+            >
+              <div className="relative h-full w-full rounded-xl bg-[#faf5e8] shadow-inner flex items-end justify-center pb-1">
+                {occupant && (
+                  <div className="flex max-w-[92%] items-center gap-1">
+                    <PlayerAvatar
+                      name={occupant.name}
+                      color={color}
+                      avatarUrl={occupant.avatarUrl}
+                      isBot={occupant.isBot}
+                      size="xs"
+                    />
+                    <span className="truncate text-[10px] sm:text-xs font-bold text-[#2b221c]">
+                      {occupant.name}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })}
+
+        {/* Yard Recessed Token Pedestals */}
+        {(['red', 'green', 'yellow', 'blue'] as LudoColor[]).map((color) =>
+          YARD_TOKEN_COORDS[color].map(([col, row], i) => (
+            <div
+              key={`pedestal-${color}-${i}`}
+              className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#cbbba0] bg-[#efe6d2]"
+              style={{
+                left: `${((col + 0.5) / 15) * 100}%`,
+                top: `${((row + 0.5) / 15) * 100}%`,
+                width: '6.1%',
+                height: '6.1%',
+              }}
+            />
+          )),
+        )}
+
+        {/* Center 3x3 Home Victory Triangles */}
+        <svg
+          viewBox="0 0 100 100"
+          className="pointer-events-none absolute left-[40%] top-[40%] h-[20%] w-[20%] border border-[#cbbfa6]"
+        >
+          <polygon points="0,0 50,50 0,100" fill={LUDO_COLORS.red.hex} />
+          <polygon points="0,0 100,0 50,50" fill={LUDO_COLORS.green.hex} />
+          <polygon points="100,0 100,100 50,50" fill={LUDO_COLORS.yellow.hex} />
+          <polygon points="0,100 100,100 50,50" fill={LUDO_COLORS.blue.hex} />
+          <circle cx="50" cy="50" r="14" fill="#faf5e8" stroke="#c2b296" strokeWidth="2" />
+        </svg>
+
+        {/* Animated Sculpted 3D Ludo Pawns */}
+        {tokensWithPositions.map((t) => {
+          const theme = LUDO_COLORS[t.player.color];
+          const gradBodyId = `pawn-body-${t.player.color}-${t.tokenIndex}`;
+          const gradHeadId = `pawn-head-${t.player.color}-${t.tokenIndex}`;
+
+          // Micro-offset stacked tokens on same square so every pawn is visible
+          let offsetX = 0;
+          let offsetY = 0;
+          if (t.stackSize > 1) {
+            const angle = (t.stackIndex / t.stackSize) * Math.PI * 2;
+            offsetX = Math.cos(angle) * 0.95;
+            offsetY = Math.sin(angle) * 0.95;
+          }
+
+          const leftPct = ((t.col + 0.5) / 15) * 100 + offsetX;
+          const topPct = ((t.row + 0.5) / 15) * 100 + offsetY;
+          const baseScale = t.stackSize > 1 && !t.isValidMove && !t.isMoving ? 0.78 : 1;
+          const activeTransform = t.isMoving
+            ? hopBoost
+              ? 'translateY(-22%) scale(1.16)'
+              : 'scale(1.06)'
+            : `scale(${t.isValidMove ? 1.1 : baseScale})`;
+
+          return (
+            <button
+              key={`${t.player.color}-${t.tokenIndex}`}
+              type="button"
+              disabled={!t.isValidMove}
+              onClick={() => {
+                if (t.isValidMove) onTokenClick(t.tokenIndex);
+              }}
+              aria-label={`${t.player.color} token ${t.tokenIndex + 1}`}
+              className={`absolute -translate-x-1/2 -translate-y-1/2 flex items-center justify-center transition-all duration-[130ms] ease-out ${
+                t.isMoving
+                  ? 'z-40 cursor-default'
+                  : t.isValidMove
+                    ? 'z-30 cursor-pointer hover:scale-110'
+                    : 'z-10 cursor-default'
+              }`}
+              style={{
+                left: `${leftPct}%`,
+                top: `${topPct}%`,
+                width: '4.9%',
+                height: '5.8%',
+                transform: activeTransform,
+              }}
+            >
+              {/* Luminous Gold Halo Base when Token Can Move */}
+              {t.isValidMove && (
+                <span className="absolute -bottom-[6%] h-[52%] w-[108%] rounded-full border-2 border-amber-300 bg-amber-300/35 shadow-[0_0_10px_rgba(251,191,36,0.85)]" />
+              )}
+
+              {/* Sculpted Classic Ludo Peg / Pawn SVG */}
+              <svg
+                viewBox="0 0 40 48"
+                className="relative h-full w-full overflow-visible drop-shadow-[0_2px_3px_rgba(0,0,0,0.4)]"
+              >
+                <defs>
+                  <linearGradient id={gradBodyId} x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor={theme.lightHex} />
+                    <stop offset="45%" stopColor={theme.hex} />
+                    <stop offset="100%" stopColor={theme.darkHex} />
+                  </linearGradient>
+                  <radialGradient id={gradHeadId} cx="35%" cy="30%" r="68%">
+                    <stop offset="0%" stopColor="#ffffff" stopOpacity="0.9" />
+                    <stop offset="28%" stopColor={theme.lightHex} />
+                    <stop offset="65%" stopColor={theme.hex} />
+                    <stop offset="100%" stopColor={theme.darkHex} />
+                  </radialGradient>
+                </defs>
+
+                {/* Base shadow */}
+                <ellipse cx="20" cy="43" rx="13" ry="3.8" fill="rgba(0,0,0,0.34)" />
+
+                {/* Bottom bevel disc */}
+                <ellipse cx="20" cy="39.5" rx="12.5" ry="5" fill={theme.darkHex} />
+                <ellipse
+                  cx="20"
+                  cy="37.2"
+                  rx="12.2"
+                  ry="4.8"
+                  fill="#fffdf7"
+                  stroke={theme.darkHex}
+                  strokeWidth="1"
+                />
+                <ellipse cx="20" cy="36.2" rx="10" ry="3.6" fill={theme.hex} />
+
+                {/* Tapered Pawn Neck & Body */}
+                <path
+                  d="M11.5 36.2 Q15.5 28 16.5 20.5 L23.5 20.5 Q24.5 28 28.5 36.2 Z"
+                  fill={`url(#${gradBodyId})`}
+                  stroke={theme.darkHex}
+                  strokeWidth="1"
+                  strokeLinejoin="round"
+                />
+
+                {/* Collar Ring */}
+                <ellipse
+                  cx="20"
+                  cy="21"
+                  rx="6.2"
+                  ry="2.2"
+                  fill="#fffdf7"
+                  stroke={theme.darkHex}
+                  strokeWidth="0.9"
+                />
+
+                {/* Glossy Spherical Head */}
+                <circle
+                  cx="20"
+                  cy="13.5"
+                  r="8.8"
+                  fill={`url(#${gradHeadId})`}
+                  stroke={theme.darkHex}
+                  strokeWidth="1.1"
+                />
+
+                {/* Specular Shine Highlight */}
+                <ellipse
+                  cx="16.8"
+                  cy="10.2"
+                  rx="2.6"
+                  ry="1.7"
+                  transform="rotate(-25 16.8 10.2)"
+                  fill="rgba(255,255,255,0.75)"
+                />
+              </svg>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Floating Speech Bubbles Over Sender's Yard */}
+      {(
+        [
+          {
+            color: 'red' as LudoColor,
+            posClass: '-top-5 left-2 sm:left-3 items-start',
+            tailClass: 'left-5',
+          },
+          {
+            color: 'green' as LudoColor,
+            posClass: '-top-5 right-2 sm:right-3 items-end',
+            tailClass: 'right-5',
+          },
+          {
+            color: 'yellow' as LudoColor,
+            posClass: 'bottom-[41%] right-2 sm:right-3 items-end',
+            tailClass: 'right-5',
+          },
+          {
+            color: 'blue' as LudoColor,
+            posClass: 'bottom-[41%] left-2 sm:left-3 items-start',
+            tailClass: 'left-5',
+          },
+        ] as const
+      ).map(({ color, posClass, tailClass }) => {
+        const occupant = players.find((p) => p.color === color);
+        if (!occupant) return null;
+        const bubble =
+          chatBubbles[occupant.id] ??
+          Object.values(chatBubbles).find((b) => b.senderColor === color);
+        if (!bubble) return null;
+
+        const theme = LUDO_COLORS[color];
+        return (
+          <div
+            key={`bubble-${color}-${bubble.id}`}
+            className={`pointer-events-none absolute z-50 flex flex-col ${posClass} animate-chat-bubble`}
+          >
+            <div
+              className="relative max-w-[165px] sm:max-w-[215px] rounded-xl border-2 bg-[#fffdf7] px-3 py-1.5 shadow-[0_10px_28px_rgba(0,0,0,0.55)]"
+              style={{ borderColor: theme.hex }}
+            >
+              <p className="text-xs font-semibold leading-snug text-[#1c140e] break-words line-clamp-2">
+                {bubble.text}
+              </p>
+              <span
+                className={`absolute -bottom-1.5 h-2.5 w-2.5 rotate-45 border-r-2 border-b-2 bg-[#fffdf7] ${tailClass}`}
+                style={{ borderColor: theme.hex }}
+              />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+};

@@ -1,0 +1,88 @@
+import React, { useEffect, useState } from 'react';
+import { Bot } from 'lucide-react';
+import { LUDO_COLORS } from '../shared/ludoConfig.ts';
+import type { LudoColor } from '../shared/types.ts';
+
+interface PlayerAvatarProps {
+  name: string;
+  color?: LudoColor;
+  avatarUrl?: string | null;
+  isBot?: boolean;
+  size?: 'xs' | 'sm' | 'md' | 'lg';
+}
+
+const SIZE_CLASSES = {
+  xs: 'h-4 w-4 text-[8px] border',
+  sm: 'h-5 w-5 text-[9px] border',
+  md: 'h-7 w-7 text-[10px] border-2',
+  lg: 'h-12 w-12 text-sm border-2',
+} as const;
+
+const BOT_ICON_CLASSES = {
+  xs: 'h-2.5 w-2.5',
+  sm: 'h-3 w-3',
+  md: 'h-4 w-4',
+  lg: 'h-6 w-6',
+} as const;
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'P';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+}
+
+export const PlayerAvatar: React.FC<PlayerAvatarProps> = ({
+  name,
+  color,
+  avatarUrl,
+  isBot = false,
+  size = 'md',
+}) => {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [avatarUrl]);
+
+  const theme = color ? LUDO_COLORS[color] : null;
+  const borderColor = theme?.hex ?? '#f59e0b';
+  const bgColor = theme?.darkHex ?? '#2c2119';
+
+  if (isBot) {
+    return (
+      <span
+        className={`inline-flex shrink-0 items-center justify-center rounded-full text-amber-200 shadow-sm ${SIZE_CLASSES[size]}`}
+        style={{ borderColor, backgroundColor: bgColor }}
+      >
+        <Bot className={BOT_ICON_CLASSES[size]} />
+      </span>
+    );
+  }
+
+  if (avatarUrl && !imgFailed) {
+    return (
+      <span
+        className={`inline-flex shrink-0 overflow-hidden rounded-full bg-[#1a130e] shadow-sm ${SIZE_CLASSES[size]}`}
+        style={{ borderColor }}
+      >
+        <img
+          src={avatarUrl}
+          alt={name}
+          referrerPolicy="no-referrer"
+          onError={() => setImgFailed(true)}
+          className="h-full w-full object-cover"
+        />
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center justify-center rounded-full font-bold text-white shadow-sm select-none ${SIZE_CLASSES[size]}`}
+      style={{ borderColor, backgroundColor: theme?.hex ?? '#3f2e21' }}
+    >
+      {getInitials(name)}
+    </span>
+  );
+};

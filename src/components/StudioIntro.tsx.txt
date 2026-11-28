@@ -1,0 +1,328 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { soundEngine } from '../audio/soundEngine.ts';
+
+interface StudioIntroProps {
+  durationMs?: number;
+  subtitle?: string;
+  onComplete: () => void;
+}
+
+const BIO_SPARKS = [
+  { left: '16%', top: '70%', delay: '0s', size: 'h-1.5 w-1.5', color: 'bg-lime-300 shadow-[0_0_12px_rgba(163,230,53,0.95)]' },
+  { left: '27%', top: '30%', delay: '0.35s', size: 'h-1 w-1', color: 'bg-emerald-300 shadow-[0_0_10px_rgba(52,211,153,0.9)]' },
+  { left: '39%', top: '80%', delay: '0.7s', size: 'h-1.5 w-1.5', color: 'bg-purple-400 shadow-[0_0_12px_rgba(192,132,252,0.9)]' },
+  { left: '66%', top: '24%', delay: '0.2s', size: 'h-1 w-1', color: 'bg-lime-300 shadow-[0_0_10px_rgba(163,230,53,0.95)]' },
+  { left: '76%', top: '72%', delay: '0.55s', size: 'h-1.5 w-1.5', color: 'bg-emerald-300 shadow-[0_0_12px_rgba(52,211,153,0.95)]' },
+  { left: '84%', top: '40%', delay: '0.9s', size: 'h-1 w-1', color: 'bg-purple-400 shadow-[0_0_10px_rgba(192,132,252,0.9)]' },
+];
+
+export const StudioIntro: React.FC<StudioIntroProps> = ({
+  durationMs = 3800,
+  subtitle = 'Venom Interactive Studios',
+  onComplete,
+}) => {
+  const [fadingOut, setFadingOut] = useState(false);
+  const completedRef = useRef(false);
+  const skipTimerRef = useRef<number | null>(null);
+
+  const finishOnce = useCallback(() => {
+    if (completedRef.current) return;
+    completedRef.current = true;
+    soundEngine.stopJungleIntro();
+    onComplete();
+  }, [onComplete]);
+
+  const triggerSkip = useCallback(() => {
+    if (completedRef.current) return;
+    setFadingOut(true);
+    soundEngine.stopJungleIntro();
+    if (skipTimerRef.current) window.clearTimeout(skipTimerRef.current);
+    skipTimerRef.current = window.setTimeout(finishOnce, 220);
+  }, [finishOnce]);
+
+  useEffect(() => {
+    const startTs = performance.now();
+    let started = soundEngine.playJungleIntro(durationMs);
+
+    const tryResumeAudio = () => {
+      if (started || completedRef.current) return;
+      soundEngine.unlock();
+      const remaining = Math.max(800, durationMs - (performance.now() - startTs));
+      started = soundEngine.playJungleIntro(remaining);
+    };
+
+    const fadeDelay = Math.max(800, durationMs - 450);
+    const fadeTimer = window.setTimeout(() => {
+      setFadingOut(true);
+    }, fadeDelay);
+
+    const doneTimer = window.setTimeout(() => {
+      finishOnce();
+    }, durationMs);
+
+    const handleKey = (e: KeyboardEvent) => {
+      tryResumeAudio();
+      if (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape') {
+        triggerSkip();
+      }
+    };
+    window.addEventListener('keydown', handleKey);
+    window.addEventListener('pointerdown', tryResumeAudio, { passive: true });
+
+    return () => {
+      window.clearTimeout(fadeTimer);
+      window.clearTimeout(doneTimer);
+      if (skipTimerRef.current) window.clearTimeout(skipTimerRef.current);
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('pointerdown', tryResumeAudio);
+      soundEngine.stopJungleIntro();
+    };
+  }, [durationMs, finishOnce, triggerSkip]);
+
+  return (
+    <div
+      className={`fixed inset-0 z-50 flex flex-col items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_50%_42%,#0b2619_0%,#05100b_54%,#020403_100%)] transition-opacity duration-500 select-none ${
+        fadingOut ? 'opacity-0 pointer-events-none' : 'opacity-100'
+      }`}
+    >
+      {/* Framing Toxic Thorns & Canopy Silhouettes */}
+      <svg
+        viewBox="0 0 260 260"
+        className="pointer-events-none absolute -top-6 -left-6 h-52 w-52 sm:h-72 sm:w-72 opacity-20 text-lime-400"
+      >
+        <path
+          d="M0,0 C70,12 125,45 170,95 C120,75 88,65 48,68 C95,105 128,148 152,202 C105,165 72,135 35,120 C52,162 62,196 64,235 C28,195 10,145 0,90 Z"
+          fill="currentColor"
+        />
+      </svg>
+      <svg
+        viewBox="0 0 260 260"
+        className="pointer-events-none absolute -bottom-8 -right-6 h-56 w-56 sm:h-80 sm:w-80 opacity-20 text-purple-500 rotate-180"
+      >
+        <path
+          d="M0,0 C70,12 125,45 170,95 C120,75 88,65 48,68 C95,105 128,148 152,202 C105,165 72,135 35,120 C52,162 62,196 64,235 C28,195 10,145 0,90 Z"
+          fill="currentColor"
+        />
+      </svg>
+
+      {/* Dual-Chromatic Venom Hologram Mist Beam */}
+      <div
+        className="pointer-events-none absolute h-[440px] w-[350px] sm:w-[480px] opacity-50 blur-2xl"
+        style={{
+          background:
+            'conic-gradient(from 180deg at 50% 92%, transparent 142deg, rgba(163,230,53,0.48) 166deg, rgba(16,185,129,0.45) 180deg, rgba(168,85,247,0.42) 194deg, transparent 218deg)',
+        }}
+      />
+
+      {/* Floating Bio-Luminescent Sparks */}
+      {BIO_SPARKS.map((s, idx) => (
+        <span
+          key={idx}
+          className={`pointer-events-none absolute rounded-full animate-holo-float ${s.size} ${s.color}`}
+          style={{
+            left: s.left,
+            top: s.top,
+            animationDelay: s.delay,
+          }}
+        />
+      ))}
+
+      {/* Main Poison.Inc Hologram Stack */}
+      <div className="relative flex flex-col items-center animate-holo-flicker">
+        <div className="relative flex h-52 w-52 sm:h-60 sm:w-60 items-center justify-center animate-holo-float">
+          {/* Hologram Scanline Sweep */}
+          <div className="pointer-events-none absolute inset-4 overflow-hidden rounded-full">
+            <div className="h-10 w-full bg-gradient-to-b from-transparent via-lime-300/35 to-transparent animate-holo-scan" />
+          </div>
+
+          {/* Outer Rotating Toxic Fang Orbit Ring */}
+          <svg
+            viewBox="0 0 220 220"
+            className="absolute inset-0 h-full w-full animate-holo-spin drop-shadow-[0_0_16px_rgba(163,230,53,0.55)]"
+          >
+            <circle
+              cx="110"
+              cy="110"
+              r="98"
+              fill="none"
+              stroke="rgba(163, 230, 53, 0.55)"
+              strokeWidth="1.6"
+              strokeDasharray="34 10 6 10"
+            />
+            {[0, 60, 120, 180, 240, 300].map((deg) => (
+              <g key={deg} transform={`rotate(${deg} 110 110)`}>
+                <polygon
+                  points="110,6 114,18 110,15 106,18"
+                  fill="#bef264"
+                />
+              </g>
+            ))}
+          </svg>
+
+          {/* Counter-Rotating Alchemical Hex Ring */}
+          <svg
+            viewBox="0 0 200 200"
+            className="absolute inset-2 h-[calc(100%-16px)] w-[calc(100%-16px)] animate-holo-spin-rev"
+          >
+            <polygon
+              points="100,20 169,60 169,140 100,180 31,140 31,60"
+              fill="rgba(16,185,129,0.06)"
+              stroke="rgba(192,132,252,0.5)"
+              strokeWidth="1.5"
+              strokeDasharray="16 8"
+            />
+            <circle
+              cx="100"
+              cy="100"
+              r="68"
+              fill="none"
+              stroke="rgba(52,211,153,0.4)"
+              strokeWidth="1.2"
+              strokeDasharray="6 8"
+            />
+          </svg>
+
+          {/* Centerpiece Stylish Poison.Inc Venom Vial & Viper Crest */}
+          <svg
+            viewBox="0 0 140 140"
+            className="relative h-32 w-32 sm:h-36 sm:w-36 drop-shadow-[0_0_24px_rgba(163,230,53,0.75)]"
+          >
+            <defs>
+              <linearGradient id="poison-neon-edge" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor="#d9f99d" />
+                <stop offset="50%" stopColor="#22c55e" />
+                <stop offset="100%" stopColor="#c084fc" />
+              </linearGradient>
+              <linearGradient id="poison-liquid" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stopColor="#bef264" stopOpacity="0.95" />
+                <stop offset="55%" stopColor="#10b981" stopOpacity="0.88" />
+                <stop offset="100%" stopColor="#065f46" stopOpacity="0.95" />
+              </linearGradient>
+              <linearGradient id="poison-fang" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stopColor="#f0fdf4" />
+                <stop offset="100%" stopColor="#86efac" />
+              </linearGradient>
+            </defs>
+
+            {/* Crossed Stylized Viper Fangs Framing the Flask */}
+            <path
+              d="M42,36 C25,52 24,80 42,98 C35,80 37,58 49,44 Z"
+              fill="url(#poison-fang)"
+              opacity="0.85"
+            />
+            <path
+              d="M98,36 C115,52 116,80 98,98 C105,80 103,58 91,44 Z"
+              fill="url(#poison-fang)"
+              opacity="0.85"
+            />
+
+            {/* Crowned Vial Stopper & Neck */}
+            <polygon
+              points="58,20 82,20 77,31 63,31"
+              fill="rgba(192,132,252,0.45)"
+              stroke="#e9d5ff"
+              strokeWidth="1.6"
+              strokeLinejoin="round"
+            />
+            <rect
+              x="60"
+              y="32"
+              width="20"
+              height="12"
+              rx="2"
+              fill="rgba(16,185,129,0.22)"
+              stroke="url(#poison-neon-edge)"
+              strokeWidth="1.8"
+            />
+
+            {/* Faceted Crystal Venom Flask Body */}
+            <path
+              d="M60,44 L38,76 Q33,86 41,96 L53,106 L87,106 L99,96 Q107,86 102,76 L80,44 Z"
+              fill="rgba(6, 78, 59, 0.42)"
+              stroke="url(#poison-neon-edge)"
+              strokeWidth="2.2"
+              strokeLinejoin="round"
+            />
+
+            {/* Glowing Swirling Toxic Potion Inside Flask */}
+            <path
+              d="M44,74 Q58,68 70,74 T96,74 L98,82 Q101,88 94,94 L85,102 L55,102 L46,94 Q39,88 42,82 Z"
+              fill="url(#poison-liquid)"
+            />
+
+            {/* Rising Bio-Bubbles Inside Potion */}
+            <circle cx="59" cy="88" r="2.8" fill="#ecfccb" opacity="0.9" />
+            <circle cx="74" cy="82" r="3.4" fill="#d9f99d" opacity="0.85" />
+            <circle cx="67" cy="64" r="2.1" fill="#bef264" opacity="0.85" />
+            <circle cx="77" cy="93" r="1.9" fill="#f5d0fe" opacity="0.9" />
+
+            {/* Sharp Specular Glass Reflection */}
+            <path
+              d="M57,51 L45,73"
+              stroke="rgba(255,255,255,0.65)"
+              strokeWidth="2"
+              strokeLinecap="round"
+            />
+
+            {/* Hanging Glowing Venom Droplet at Base */}
+            <path
+              d="M70,111 C75,119 76,125 70,129 C64,125 65,119 70,111 Z"
+              fill="#a3e635"
+              stroke="#ecfccb"
+              strokeWidth="1.2"
+            />
+          </svg>
+        </div>
+
+        {/* Glowing Venom & Violet Hologram Base Pad */}
+        <div className="relative -mt-1 mb-5 flex items-center justify-center">
+          <div className="h-3 w-44 rounded-full bg-lime-400/50 blur-md" />
+          <div className="absolute h-1 w-32 rounded-full bg-gradient-to-r from-lime-300 via-emerald-300 to-purple-400 opacity-95" />
+        </div>
+
+        {/* Stylish Dual-Chromatic Wordmark */}
+        <div className="text-center space-y-2 px-4">
+          <div className="relative inline-block">
+            <span
+              aria-hidden="true"
+              className="absolute inset-0 -translate-x-[2px] translate-y-[1px] text-3xl sm:text-5xl font-bold tracking-[0.16em] text-purple-400/45 blur-[0.7px]"
+              style={{ fontFamily: 'Fraunces, serif' }}
+            >
+              Poison.Inc
+            </span>
+            <span
+              aria-hidden="true"
+              className="absolute inset-0 translate-x-[2px] -translate-y-[1px] text-3xl sm:text-5xl font-bold tracking-[0.16em] text-lime-300/45 blur-[0.5px]"
+              style={{ fontFamily: 'Fraunces, serif' }}
+            >
+              Poison.Inc
+            </span>
+            <h1
+              className="relative text-3xl sm:text-5xl font-bold tracking-[0.16em] text-emerald-50"
+              style={{
+                fontFamily: 'Fraunces, serif',
+                textShadow:
+                  '0 0 18px rgba(163, 230, 53, 0.9), 0 0 38px rgba(16, 185, 129, 0.75), 0 0 56px rgba(168, 85, 247, 0.45)',
+              }}
+            >
+              Poison.Inc
+            </h1>
+          </div>
+
+          <p className="font-mono-tabular text-[11px] sm:text-xs tracking-[0.34em] text-lime-200/85 uppercase">
+            {subtitle}
+          </p>
+        </div>
+      </div>
+
+      {/* Skip Button */}
+      <button
+        type="button"
+        onClick={triggerSkip}
+        className="absolute bottom-6 right-6 rounded-lg border border-lime-400/35 bg-emerald-950/70 hover:bg-emerald-900/75 px-3.5 py-1.5 font-mono-tabular text-xs tracking-wider text-lime-200 transition-colors"
+      >
+        Skip →
+      </button>
+    </div>
+  );
+};

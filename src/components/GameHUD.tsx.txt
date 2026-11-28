@@ -1,0 +1,563 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Bot,
+  Check,
+  Copy,
+  Crown,
+  LogOut,
+  Play,
+  RotateCcw,
+  Send,
+  Share2,
+  Trash2,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { LUDO_COLORS, LUDO_COLOR_ORDER } from '../shared/ludoConfig.ts';
+import type { ChatMessage, LudoColor, RoomSnapshot } from '../shared/types.ts';
+import { Dice3D } from './Dice3D.tsx';
+import { LudoBoard } from './LudoBoard.tsx';
+import { PlayerAvatar } from './PlayerAvatar.tsx';
+
+interface GameHUDProps {
+  snapshot: RoomSnapshot;
+  localPlayerId: string;
+  pingMs: number;
+  diceRolling: boolean;
+  sfxEnabled: boolean;
+  chatMessages: ChatMessage[];
+  chatBubbles: Record<string, ChatMessage>;
+  stepOverrides: Record<string, number>;
+  movingTokenKey: string | null;
+  hopBoost: boolean;
+  isInstantGame?: boolean;
+  onFbInvite?: () => void;
+  onSetMaxPlayers: (maxPlayers: 2 | 4) => void;
+  onFillBots: () => void;
+  onSelectColor: (color: LudoColor) => void;
+  onAddBot: (color: LudoColor) => void;
+  onRemoveBot: (color: LudoColor) => void;
+  onStartGame: () => void;
+  onRestartGame: () => void;
+  onRollDice: () => void;
+  onMoveToken: (tokenIndex: number) => void;
+  onToggleSfx: () => void;
+  onSendChat: (text: string) => void;
+  onLeaveRoom: () => void;
+}
+
+export const GameHUD: React.FC<GameHUDProps> = ({
+  snapshot,
+  localPlayerId,
+  pingMs,
+  diceRolling,
+  sfxEnabled,
+  chatMessages,
+  chatBubbles,
+  stepOverrides,
+  movingTokenKey,
+  hopBoost,
+  isInstantGame = false,
+  onFbInvite,
+  onSetMaxPlayers,
+  onFillBots,
+  onSelectColor,
+  onAddBot,
+  onRemoveBot,
+  onStartGame,
+  onRestartGame,
+  onRollDice,
+  onMoveToken,
+  onToggleSfx,
+  onSendChat,
+  onLeaveRoom,
+}) => {
+  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [chatInput, setChatInput] = useState('');
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = chatScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [chatMessages]);
+
+  const hasGreenOrBlue = snapshot.players.some(
+    (p) => p.color === 'green' || p.color === 'blue',
+  );
+  const visibleSeats: LudoColor[] =
+    snapshot.maxPlayers === 2
+      ? hasGreenOrBlue
+        ? ['green', 'blue']
+        : ['red', 'yellow']
+      : LUDO_COLOR_ORDER;
+
+  const localPlayer = snapshot.players.find((p) => p.id === localPlayerId) ?? null;
+  const isHost = Boolean(localPlayer?.isHost);
+  const isMyTurn =
+    snapshot.phase === 'PLAYING' &&
+    localPlayer !== null &&
+    snapshot.currentTurnColor === localPlayer.color;
+  const canRoll = isMyTurn && snapshot.turnPhase === 'ROLL' && !diceRolling;
+
+  const handleCopyInvite = () => {
+    const url = `${window.location.origin}${window.location.pathname}?room=${snapshot.roomCode}`;
+    navigator.clipboard?.writeText(url).catch(() => {});
+    setCopiedInvite(true);
+    window.setTimeout(() => setCopiedInvite(false), 2000);
+  };
+
+  const handleChatSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = chatInput.trim();
+    if (!trimmed) return;
+    onSendChat(trimmed);
+    setChatInput('');
+  };
+
+  return (
+    <div className="min-h-screen w-full bg-[radial-gradient(circle_at_top,#2c1e16_0%,#16110e_70%)] flex flex-col">
+      {/* Top 3-Zone Bar */}
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 bg-[#140e0b]/95 px-4 py-2.5 sm:px-6">
+        <div className="flex items-center gap-3">
+          <span
+            className="text-lg font-bold text-[#faf5e8] whitespace-nowrap"
+            style={{ fontFamily: 'Fraunces, serif' }}
+          >
+            Royal Ludo
+          </span>
+          <span className="text-zinc-600" aria-hidden="true">
+            ·
+          </span>
+          <span className="font-mono-tabular text-xs font-bold text-amber-400">
+            Room {snapshot.roomCode}
+          </span>
+          <button
+            type="button"
+            onClick={handleCopyInvite}
+            className="flex items-center gap-1 rounded-md border border-white/15 bg-[#261c16] hover:bg-[#33261e] px-2.5 py-1 text-xs font-medium text-zinc-200 transition-colors whitespace-nowrap"
+          >
+            {copiedInvite ? (
+              <>
+                <Check className="h-3.5 w-3.5 text-emerald-400" />
+                <span>Link Copied</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3.5 w-3.5 text-amber-400" />
+                <span>Invite Friends</span>
+              </>
+            )}
+          </button>
+          {isInstantGame && onFbInvite && (
+            <button
+              type="button"
+              onClick={onFbInvite}
+              className="flex items-center gap-1 rounded-md border border-blue-400/40 bg-blue-500/20 hover:bg-blue-500/30 px-2.5 py-1 text-xs font-semibold text-blue-200 transition-colors whitespace-nowrap"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              <span>FB Invite</span>
+            </button>
+          )}
+          <span className="hidden sm:inline font-mono-tabular text-xs text-zinc-500">
+            {pingMs} ms
+          </span>
+        </div>
+
+        {/* Audio & Exit Controls */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onToggleSfx}
+            className="rounded-lg border border-white/10 bg-[#241a14] hover:bg-[#33261e] p-2 text-zinc-300"
+            aria-label="Toggle sound effects"
+          >
+            {sfxEnabled ? (
+              <Volume2 className="h-4 w-4" />
+            ) : (
+              <VolumeX className="h-4 w-4 text-zinc-500" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onLeaveRoom}
+            className="flex items-center gap-1.5 rounded-lg border border-white/10 bg-[#241a14] hover:bg-red-500/20 hover:border-red-500/40 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:text-red-300 transition-colors whitespace-nowrap"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            <span>Leave</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Tabletop Area */}
+      <main className="flex-1 mx-auto w-full max-w-[1380px] grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 p-3 sm:p-5 items-center">
+        {/* Center / Left: Ludo Board + Bottom Thumb-Zone Dice Dock */}
+        <div className="lg:col-span-7 flex flex-col items-center gap-3">
+          {/* The 15x15 Ludo Board */}
+          <LudoBoard
+            players={snapshot.players}
+            maxPlayers={snapshot.maxPlayers}
+            localColor={localPlayer?.color ?? null}
+            currentTurnColor={snapshot.currentTurnColor}
+            turnPhase={snapshot.turnPhase}
+            validTokenIndices={snapshot.validTokenIndices}
+            stepOverrides={stepOverrides}
+            movingTokenKey={movingTokenKey}
+            hopBoost={hopBoost}
+            chatBubbles={chatBubbles}
+            onTokenClick={onMoveToken}
+          />
+
+          {/* Bottom Thumb-Zone Status + Dice Bar */}
+          <div className="flex w-full max-w-[min(92vw,58vh)] sm:max-w-[min(78vw,66vh)] lg:max-w-[min(54vw,72vh)] flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/15 bg-[#1d1510]/95 px-4 py-2.5 shadow-xl">
+            <div className="min-w-0 flex-1">
+              <div className="text-[11px] font-semibold text-zinc-400">
+                {snapshot.phase === 'WAITING'
+                  ? 'Table Lobby'
+                  : snapshot.phase === 'GAME_OVER'
+                    ? 'Match Complete'
+                    : isMyTurn
+                      ? 'Your Move'
+                      : 'Current Turn'}
+              </div>
+              <p className="truncate text-sm font-semibold text-white">
+                {snapshot.lastActionText}
+              </p>
+            </div>
+
+            {snapshot.phase === 'PLAYING' && (
+              <Dice3D
+                value={snapshot.diceValue}
+                rolling={diceRolling}
+                canRoll={canRoll}
+                activeColor={snapshot.currentTurnColor}
+                onRoll={onRollDice}
+              />
+            )}
+
+            {snapshot.phase === 'WAITING' && isHost && (
+              <button
+                type="button"
+                disabled={snapshot.players.length < 2}
+                onClick={onStartGame}
+                className="flex items-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-45 px-5 py-2.5 text-xs font-bold text-zinc-950 transition-colors whitespace-nowrap"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                <span>
+                  {snapshot.players.length < 2
+                    ? 'Need 2+ Players'
+                    : 'Start Match'}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Right Column: Player Seats & Table Chat */}
+        <div className="lg:col-span-5 flex flex-col gap-4 h-full justify-center">
+          {/* Player Seats */}
+          <div className="rounded-2xl border border-white/10 bg-[#1d1510]/95 p-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+              <h2 className="text-sm font-semibold text-white">
+                Players at Table ({snapshot.players.length}/{snapshot.maxPlayers})
+              </h2>
+              {snapshot.phase === 'WAITING' && isHost && snapshot.players.length < snapshot.maxPlayers && (
+                <button
+                  type="button"
+                  onClick={onFillBots}
+                  className="flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/15 hover:bg-amber-500/25 px-2.5 py-1 text-[11px] font-semibold text-amber-300 transition-colors whitespace-nowrap"
+                >
+                  <Bot className="h-3.5 w-3.5" />
+                  <span>Fill with CPU Bots</span>
+                </button>
+              )}
+            </div>
+
+            {snapshot.phase === 'WAITING' && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#140f0c] px-3 py-2">
+                <span className="text-[11px] font-medium text-zinc-400">
+                  Match Mode
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {([2, 4] as const).map((count) => {
+                    const active = snapshot.maxPlayers === count;
+                    return (
+                      <button
+                        key={count}
+                        type="button"
+                        disabled={!isHost}
+                        onClick={() => onSetMaxPlayers(count)}
+                        className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                          active
+                            ? 'bg-amber-500 text-zinc-950'
+                            : 'bg-[#261c16] text-zinc-300 hover:bg-[#33261e] disabled:opacity-50'
+                        }`}
+                      >
+                        {count} Players
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+              {visibleSeats.map((color) => {
+                const theme = LUDO_COLORS[color];
+                const occupant = snapshot.players.find((p) => p.color === color);
+                const isTurn =
+                  snapshot.phase === 'PLAYING' && snapshot.currentTurnColor === color;
+
+                if (!occupant) {
+                  return (
+                    <div
+                      key={color}
+                      className="flex items-center justify-between rounded-xl border border-dashed border-white/15 bg-[#140f0c]/70 px-3.5 py-2.5 text-xs"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className="h-3.5 w-3.5 rounded-full opacity-60"
+                          style={{ backgroundColor: theme.hex }}
+                        />
+                        <span className="text-zinc-400 capitalize">
+                          {color} Seat Open
+                        </span>
+                      </div>
+
+                      {snapshot.phase === 'WAITING' && (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onSelectColor(color)}
+                            className="rounded-md border border-white/10 bg-[#261c16] hover:bg-[#33261e] px-2.5 py-1 text-[11px] font-medium text-zinc-200 whitespace-nowrap"
+                          >
+                            Take Seat
+                          </button>
+                          {isHost && (
+                            <button
+                              type="button"
+                              onClick={() => onAddBot(color)}
+                              className="flex items-center gap-1 rounded-md border border-white/10 bg-[#261c16] hover:bg-[#33261e] px-2 py-1 text-[11px] font-medium text-amber-300 whitespace-nowrap"
+                              title="Add CPU Bot to this seat"
+                            >
+                              <Bot className="h-3 w-3" />
+                              <span>+ CPU</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
+                const isMe = occupant.id === localPlayerId;
+                const homeCount = occupant.tokens.filter((s) => s === 56).length;
+                const seatBubble =
+                  chatBubbles[occupant.id] ??
+                  Object.values(chatBubbles).find((b) => b.senderColor === color);
+
+                return (
+                  <div
+                    key={color}
+                    className={`relative flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 text-xs transition-colors ${
+                      isTurn
+                        ? 'border-amber-400 bg-[#2b2018]'
+                        : 'border-white/10 bg-[#140f0c]'
+                    }`}
+                  >
+                    {seatBubble && (
+                      <div
+                        key={`seat-bubble-${seatBubble.id}`}
+                        className="pointer-events-none absolute -top-9 right-3 z-30 max-w-[200px] animate-chat-bubble"
+                      >
+                        <div
+                          className="relative rounded-lg border-2 bg-[#fffdf7] px-2.5 py-1 text-[11px] font-semibold text-[#1c140e] shadow-lg truncate"
+                          style={{ borderColor: theme.hex }}
+                        >
+                          {seatBubble.text}
+                          <span
+                            className="absolute -bottom-1.5 right-4 h-2 w-2 rotate-45 border-r-2 border-b-2 bg-[#fffdf7]"
+                            style={{ borderColor: theme.hex }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      <PlayerAvatar
+                        name={occupant.name}
+                        color={color}
+                        avatarUrl={occupant.avatarUrl}
+                        isBot={occupant.isBot}
+                        size="md"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate font-semibold text-white">
+                            {occupant.name} {isMe ? '(You)' : ''}
+                          </span>
+                          {occupant.isHost && (
+                            <Crown className="h-3 w-3 text-amber-400 shrink-0" />
+                          )}
+                        </div>
+                        <div className="text-[11px] text-zinc-400 font-mono-tabular">
+                          {occupant.finishedRank !== null
+                            ? `Finished #${occupant.finishedRank}`
+                            : `${homeCount}/4 Home`}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Device Tag or Remove Bot */}
+                    {occupant.isBot ? (
+                      snapshot.phase === 'WAITING' && isHost ? (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveBot(color)}
+                          className="rounded-md border border-white/10 bg-[#261c16] hover:bg-red-500/20 p-1.5 text-zinc-400 hover:text-red-300"
+                          title="Remove CPU Bot"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      ) : (
+                        <span className="text-[11px] text-zinc-500">CPU</span>
+                      )
+                    ) : (
+                      <span className="text-[11px] capitalize text-zinc-500 shrink-0">
+                        {occupant.deviceType}
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Table Text Chat */}
+          <div className="rounded-2xl border border-white/10 bg-[#1d1510]/95 p-4 flex flex-col gap-2.5">
+            <h2 className="text-xs font-semibold text-zinc-400">Table Chat</h2>
+            <div
+              ref={chatScrollRef}
+              className="h-36 overflow-y-auto space-y-1.5 pr-1 text-xs"
+            >
+              {chatMessages.map((msg) => (
+                <div key={msg.id} className="leading-snug flex items-start gap-1.5">
+                  {msg.isSystem ? (
+                    <span className="text-zinc-500">{msg.text}</span>
+                  ) : (
+                    <>
+                      <PlayerAvatar
+                        name={msg.senderName}
+                        color={msg.senderColor}
+                        avatarUrl={msg.senderAvatarUrl}
+                        size="xs"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <span className="font-semibold text-amber-400">
+                          {msg.senderName}:{' '}
+                        </span>
+                        <span className="text-zinc-200 break-words">{msg.text}</span>
+                      </div>
+                    </>
+                  )}
+                </div>
+              ))}
+              {chatMessages.length === 0 && (
+                <p className="text-zinc-500">Say hello to your friends at the table.</p>
+              )}
+            </div>
+
+            <form onSubmit={handleChatSubmit} className="flex items-center gap-2">
+              <input
+                type="text"
+                maxLength={180}
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder="Type a message..."
+                className="flex-1 rounded-lg border border-white/10 bg-[#120d0a] px-3 py-2 text-xs text-white placeholder-zinc-500 focus:border-amber-400 focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 transition-colors"
+                aria-label="Send message"
+              >
+                <Send className="h-4 w-4" />
+              </button>
+            </form>
+          </div>
+        </div>
+      </main>
+
+      {/* Victory Summary Modal */}
+      {snapshot.phase === 'GAME_OVER' && (
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/75 p-4">
+          <div className="w-full max-w-md rounded-2xl border border-amber-400/40 bg-[#1d1510] p-6 text-center shadow-2xl space-y-5">
+            <div>
+              <Crown className="mx-auto h-10 w-10 text-amber-400 mb-2" />
+              <h2
+                className="text-2xl font-bold text-[#faf5e8]"
+                style={{ fontFamily: 'Fraunces, serif' }}
+              >
+                Match Complete
+              </h2>
+              <p className="text-xs text-zinc-400 mt-1">
+                {snapshot.lastActionText}
+              </p>
+            </div>
+
+            <div className="space-y-2 text-left">
+              {snapshot.winners.map((wColor, idx) => {
+                const p = snapshot.players.find((pl) => pl.color === wColor);
+                const theme = LUDO_COLORS[wColor];
+                return (
+                  <div
+                    key={wColor}
+                    className="flex items-center justify-between rounded-xl border border-white/10 bg-[#140f0c] px-4 py-2.5 text-sm"
+                  >
+                    <div className="flex items-center gap-3">
+                      <span className="font-mono-tabular font-bold text-amber-400">
+                        #{idx + 1}
+                      </span>
+                      <PlayerAvatar
+                        name={p?.name ?? wColor}
+                        color={wColor}
+                        avatarUrl={p?.avatarUrl}
+                        isBot={p?.isBot}
+                        size="sm"
+                      />
+                      <span className="font-semibold text-white">
+                        {p?.name ?? wColor}
+                      </span>
+                    </div>
+                    <span className="text-xs text-zinc-400">
+                      {idx === 0 ? 'Winner' : 'Finished'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={onRestartGame}
+                className="flex-1 flex items-center justify-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-400 px-4 py-3 text-sm font-bold text-zinc-950 transition-colors whitespace-nowrap"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>Play Again</span>
+              </button>
+              <button
+                type="button"
+                onClick={onLeaveRoom}
+                className="rounded-xl border border-white/15 bg-[#261c16] hover:bg-[#33261e] px-4 py-3 text-sm font-semibold text-zinc-200 transition-colors whitespace-nowrap"
+              >
+                Leave
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

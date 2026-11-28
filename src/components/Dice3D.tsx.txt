@@ -1,0 +1,83 @@
+import React from 'react';
+import { LUDO_COLORS } from '../shared/ludoConfig.ts';
+import type { LudoColor } from '../shared/types.ts';
+
+interface Dice3DProps {
+  value: number | null;
+  rolling: boolean;
+  canRoll: boolean;
+  activeColor: LudoColor | null;
+  onRoll: () => void;
+}
+
+const PIP_POSITIONS: Record<number, number[]> = {
+  1: [4],
+  2: [0, 8],
+  3: [0, 4, 8],
+  4: [0, 2, 6, 8],
+  5: [0, 2, 4, 6, 8],
+  6: [0, 2, 3, 5, 6, 8],
+};
+
+export const Dice3D: React.FC<Dice3DProps> = ({
+  value,
+  rolling,
+  canRoll,
+  activeColor,
+  onRoll,
+}) => {
+  const displayVal = value ?? 6;
+  const pips = PIP_POSITIONS[displayVal] ?? PIP_POSITIONS[6];
+  const colorTheme = activeColor ? LUDO_COLORS[activeColor] : LUDO_COLORS.yellow;
+
+  return (
+    <button
+      type="button"
+      disabled={!canRoll}
+      onClick={onRoll}
+      className={`group relative flex items-center gap-3 rounded-2xl border px-4 py-2.5 transition-all duration-150 ${
+        canRoll
+          ? 'cursor-pointer border-amber-400/70 bg-[#271d17] hover:bg-[#33251d] active:scale-95 shadow-lg'
+          : 'cursor-default border-white/10 bg-[#1e1713]/85 opacity-85'
+      }`}
+      aria-label={canRoll ? 'Roll dice' : 'Dice'}
+    >
+      {/* Tactile Ivory Die Face */}
+      <div
+        className={`relative grid h-12 w-12 grid-cols-3 grid-rows-3 gap-1 rounded-xl border-2 border-[#d6cbb5] bg-gradient-to-br from-[#fffdf7] to-[#e9dec8] p-2 shadow-inner transition-transform duration-200 ${
+          rolling ? 'rotate-12 scale-110' : canRoll ? 'group-hover:scale-105' : ''
+        }`}
+      >
+        {Array.from({ length: 9 }).map((_, idx) => {
+          const active = pips.includes(idx);
+          return (
+            <span
+              key={idx}
+              className={`block h-2 w-2 self-center justify-self-center rounded-full transition-opacity ${
+                active ? 'opacity-100' : 'opacity-0'
+              }`}
+              style={{
+                backgroundColor: displayVal === 6 ? colorTheme.hex : '#1f1916',
+              }}
+            />
+          );
+        })}
+      </div>
+
+      <div className="text-left">
+        <div className="text-xs font-semibold text-zinc-400">
+          {canRoll ? 'Your Turn' : activeColor ? `${colorTheme.label}` : 'Dice'}
+        </div>
+        <div className="font-display text-sm font-bold text-white whitespace-nowrap">
+          {rolling
+            ? 'Rolling...'
+            : canRoll
+              ? 'Roll Dice'
+              : value !== null
+                ? `Rolled ${value}`
+                : 'Waiting'}
+        </div>
+      </div>
+    </button>
+  );
+};

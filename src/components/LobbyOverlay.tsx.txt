@@ -1,0 +1,552 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Bot,
+  Camera,
+  MessageSquare,
+  Monitor,
+  Play,
+  Plus,
+  RefreshCw,
+  Smartphone,
+  Tablet,
+  Users,
+} from 'lucide-react';
+import { LUDO_COLORS, LUDO_COLOR_ORDER } from '../shared/ludoConfig.ts';
+import { getApiUrl } from '../shared/networkConfig.ts';
+import type { DeviceType, LudoColor, RoomSummary } from '../shared/types.ts';
+import { PlayerAvatar } from './PlayerAvatar.tsx';
+
+function makeSvgAvatar(bg: string, accent: string, hair: string, skin: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="32" fill="${bg}"/><circle cx="32" cy="56" r="20" fill="${accent}"/><circle cx="32" cy="27" r="13" fill="${skin}"/><path d="M19 25c0-9 6-15 13-15s13 6 13 15c-3-4-7-6-13-6s-10 2-13 6z" fill="${hair}"/><circle cx="27" cy="28" r="1.8" fill="#1e1b18"/><circle cx="37" cy="28" r="1.8" fill="#1e1b18"/><path d="M27 33q5 4 10 0" stroke="#1e1b18" stroke-width="2" fill="none" stroke-linecap="round"/></svg>`;
+  return `data:image/svg+xml;base64,${btoa(svg)}`;
+}
+
+const PRESET_AVATARS = [
+  makeSvgAvatar('#1e3a2f', '#10b981', '#1c1917', '#f5cba7'),
+  makeSvgAvatar('#3b1d2e', '#ec4899', '#451a03', '#e5a97c'),
+  makeSvgAvatar('#1e293b', '#38bdf8', '#f59e0b', '#fad7b8'),
+  makeSvgAvatar('#3f2314', '#f97316', '#0f172a', '#c68642'),
+  makeSvgAvatar('#2e1065', '#a855f7', '#dc2626', '#f3cfb6'),
+];
+
+async function compressPhotoToDataUrl(file: File): Promise<string | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const size = 96;
+        const canvas = document.createElement('canvas');
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(null);
+          return;
+        }
+        const minSide = Math.min(img.width, img.height);
+        const sx = (img.width - minSide) / 2;
+        const sy = (img.height - minSide) / 2;
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+        resolve(canvas.toDataURL('image/jpeg', 0.82));
+      };
+      img.onerror = () => resolve(null);
+      img.src = String(reader.result || '');
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(file);
+  });
+}
+
+interface LobbyOverlayProps {
+  initialRoomCode: string;
+  defaultPlayerName?: string | null;
+  defaultPlayerPhoto?: string | null;
+  deviceType: DeviceType;
+  connecting: boolean;
+  errorMessage: string | null;
+  onReplayIntro: () => void;
+  onJoinRoom: (opts: {
+    name: string;
+    preferredColor: LudoColor;
+    avatarUrl?: string;
+    roomCode?: string;
+    createNew?: boolean;
+    maxPlayers?: 2 | 4;
+    fillBots?: boolean;
+    autoStart?: boolean;
+  }) => void;
+}
+
+export const LobbyOverlay: React.FC<LobbyOverlayProps> = ({
+  initialRoomCode,
+  defaultPlayerName,
+  defaultPlayerPhoto,
+  deviceType,
+  connecting,
+  errorMessage,
+  onReplayIntro,
+  onJoinRoom,
+}) => {
+  const [name, setName] = useState(() => {
+    try {
+      return localStorage.getItem('royal_ludo_name') || defaultPlayerName || 'Player';
+    } catch {
+      return defaultPlayerName || 'Player';
+    }
+  });
+  const [avatarUrl, setAvatarUrl] = useState<string>(() => {
+    try {
+      return localStorage.getItem('royal_ludo_avatar') || defaultPlayerPhoto || '';
+    } catch {
+      return defaultPlayerPhoto || '';
+    }
+  });
+  const [preferredColor, setPreferredColor] = useState<LudoColor>('red');
+  const [playerCountMode, setPlayerCountMode] = useState<2 | 4>(4);
+  const [roomCode, setRoomCode] = useState(initialRoomCode);
+  const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [loadingRooms, setLoadingRooms] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (defaultPlayerName && name === 'Player') {
+      setName(defaultPlayerName.slice(0, 18));
+    }
+  }, [defaultPlayerName, name]);
+
+  useEffect(() => {
+    if (defaultPlayerPhoto && !avatarUrl) {
+      setAvatarUrl(defaultPlayerPhoto);
+    }
+  }, [defaultPlayerPhoto, avatarUrl]);
+
+  useEffect(() => {
+    if (initialRoomCode && !roomCode) {
+      setRoomCode(initialRoomCode);
+    }
+  }, [initialRoomCode, roomCode]);
+
+  const fetchRooms = async () => {
+    setLoadingRooms(true);
+    try {
+      const res = await fetch(getApiUrl('/api/rooms'));
+      if (res.ok) {
+        const data = (await res.json()) as { rooms: RoomSummary[] };
+        setRooms(data.rooms);
+      }
+    } catch {
+      // Ignore transient errors
+    } finally {
+      setLoadingRooms(false);
+    }
+  };
+
+  useEffect(() => {
+    void fetchRooms();
+    const timer = window.setInterval(() => {
+      void fetchRooms();
+    }, 6000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const persistName = (val: string) => {
+    setName(val);
+    try {
+      localStorage.setItem('royal_ludo_name', val);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const persistAvatar = (val: string) => {
+    setAvatarUrl(val);
+    try {
+      if (val) {
+        localStorage.setItem('royal_ludo_avatar', val);
+      } else {
+        localStorage.removeItem('royal_ludo_avatar');
+      }
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const compressed = await compressPhotoToDataUrl(file);
+    if (compressed) {
+      persistAvatar(compressed);
+    }
+  };
+
+  const DeviceIcon =
+    deviceType === 'mobile'
+      ? Smartphone
+      : deviceType === 'tablet'
+        ? Tablet
+        : Monitor;
+
+  const cleanName = name.trim() || 'Player';
+
+  return (
+    <div className="min-h-screen w-full bg-[radial-gradient(circle_at_top,#2c1e16_0%,#16110e_65%)] flex items-center justify-center p-4 sm:p-6">
+      <div className="w-full max-w-4xl rounded-2xl border border-[#4a3525] bg-[#1d1510]/95 shadow-2xl overflow-hidden">
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 px-6 py-4">
+          <div className="flex flex-wrap items-baseline gap-3">
+            <h1
+              className="text-2xl sm:text-3xl font-bold text-[#faf5e8]"
+              style={{ fontFamily: 'Fraunces, serif' }}
+            >
+              Royal Ludo
+            </h1>
+            <button
+              type="button"
+              onClick={onReplayIntro}
+              className="font-mono-tabular text-[11px] tracking-wider text-lime-300/90 hover:text-lime-200 transition-colors"
+              title="Replay Poison.Inc hologram intro"
+            >
+              by Poison.Inc
+            </button>
+          </div>
+
+          <span className="flex items-center gap-1.5 text-xs text-zinc-300">
+            <DeviceIcon className="h-3.5 w-3.5 text-amber-400" />
+            <span className="capitalize">{deviceType} Ready</span>
+          </span>
+        </div>
+
+        {/* Content Split */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-white/10">
+          {/* Left: Player Setup & Table Chat */}
+          <div className="lg:col-span-6 p-6 space-y-5">
+            <div className="space-y-3">
+              <label
+                htmlFor="ludo-player-name"
+                className="block text-xs font-semibold text-zinc-400"
+              >
+                Your Profile &amp; Name
+              </label>
+
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="group relative shrink-0 rounded-full focus:outline-none"
+                  title="Upload profile photo"
+                >
+                  <PlayerAvatar
+                    name={cleanName}
+                    color={preferredColor}
+                    avatarUrl={avatarUrl || undefined}
+                    size="lg"
+                  />
+                  <span className="absolute -bottom-0.5 -right-0.5 flex h-5 w-5 items-center justify-center rounded-full border border-[#1d1510] bg-amber-500 text-zinc-950 shadow">
+                    <Camera className="h-3 w-3" />
+                  </span>
+                </button>
+
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={(e) => {
+                    void handlePhotoUpload(e);
+                  }}
+                  className="hidden"
+                />
+
+                <input
+                  id="ludo-player-name"
+                  type="text"
+                  maxLength={18}
+                  value={name}
+                  onChange={(e) => persistName(e.target.value)}
+                  placeholder="Enter your name"
+                  className="flex-1 rounded-lg border border-white/15 bg-[#120d0a] px-3.5 py-2.5 text-sm font-medium text-white placeholder-zinc-500 focus:border-amber-500 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                <span className="text-[11px] text-zinc-400">Pick PFP:</span>
+                {defaultPlayerPhoto && (
+                  <button
+                    type="button"
+                    onClick={() => persistAvatar(defaultPlayerPhoto)}
+                    className={`rounded-full p-0.5 transition-transform ${
+                      avatarUrl === defaultPlayerPhoto
+                        ? 'ring-2 ring-amber-400 scale-105'
+                        : 'opacity-75 hover:opacity-100'
+                    }`}
+                    title="Use Facebook profile photo"
+                  >
+                    <PlayerAvatar
+                      name={cleanName}
+                      color={preferredColor}
+                      avatarUrl={defaultPlayerPhoto}
+                      size="sm"
+                    />
+                  </button>
+                )}
+                {PRESET_AVATARS.map((preset, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => persistAvatar(preset)}
+                    className={`rounded-full p-0.5 transition-transform ${
+                      avatarUrl === preset
+                        ? 'ring-2 ring-amber-400 scale-105'
+                        : 'opacity-75 hover:opacity-100'
+                    }`}
+                    title={`Avatar ${idx + 1}`}
+                  >
+                    <PlayerAvatar
+                      name={cleanName}
+                      color={preferredColor}
+                      avatarUrl={preset}
+                      size="sm"
+                    />
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => persistAvatar('')}
+                  className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                    !avatarUrl
+                      ? 'border-amber-400 bg-amber-500/15 text-amber-300'
+                      : 'border-white/10 bg-[#140f0c] text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Initials
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <span className="block text-xs font-semibold text-zinc-400 mb-2.5">
+                Preferred Token Color
+              </span>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                {LUDO_COLOR_ORDER.map((c) => {
+                  const theme = LUDO_COLORS[c];
+                  const selected = preferredColor === c;
+                  return (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setPreferredColor(c)}
+                      className={`flex items-center justify-center gap-2 rounded-lg border px-3 py-2.5 text-xs font-semibold transition-colors ${
+                        selected
+                          ? 'border-amber-400 bg-[#2c2119] text-white'
+                          : 'border-white/10 bg-[#140f0c] text-zinc-400 hover:border-white/25 hover:text-zinc-200'
+                      }`}
+                    >
+                      <span
+                        className="h-4 w-4 rounded-full border border-white/40 shrink-0"
+                        style={{ backgroundColor: theme.hex }}
+                      />
+                      <span className="capitalize">{c}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Table Text Chat Info */}
+            <div className="rounded-xl border border-white/10 bg-[#140f0c] p-4 space-y-2">
+              <div className="flex items-center gap-2.5">
+                <MessageSquare className="h-4 w-4 text-amber-400 shrink-0" />
+                <h2 className="text-sm font-semibold text-white">
+                  Table Text Chat
+                </h2>
+              </div>
+              <p className="text-xs leading-relaxed text-zinc-400">
+                Real-time table chat is built into every match so you can message
+                friends across desktop, tablet, and mobile while you play.
+              </p>
+            </div>
+
+            {errorMessage && (
+              <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-300">
+                {errorMessage}
+              </div>
+            )}
+          </div>
+
+          {/* Right: 2P / 4P Mode Window + Bots & Friends */}
+          <div className="lg:col-span-6 p-6 flex flex-col justify-between gap-4 bg-[#150f0c]">
+            <div className="space-y-4">
+              {/* 2 Players vs 4 Players Selector Window */}
+              <div className="rounded-xl border border-amber-500/25 bg-[#1b130f] p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold text-zinc-300">
+                    Select Match Size
+                  </span>
+                  <span className="text-[11px] text-zinc-400">
+                    {playerCountMode === 2 ? '1v1 Opposite Corners' : '4-Corner Classic'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {([2, 4] as const).map((count) => {
+                    const active = playerCountMode === count;
+                    return (
+                      <button
+                        key={count}
+                        type="button"
+                        onClick={() => setPlayerCountMode(count)}
+                        className={`flex items-center justify-center gap-2 rounded-lg border py-2.5 px-3 text-xs font-bold transition-colors ${
+                          active
+                            ? 'border-amber-400 bg-amber-500 text-zinc-950'
+                            : 'border-white/10 bg-[#120d0a] text-zinc-300 hover:border-white/25'
+                        }`}
+                      >
+                        <Users className="h-4 w-4" />
+                        <span>{count} Players</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Quick Start Modes: Play vs CPU Bots or Create Friends Table */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={connecting}
+                  onClick={() =>
+                    onJoinRoom({
+                      name: cleanName,
+                      preferredColor,
+                      avatarUrl: avatarUrl || undefined,
+                      createNew: true,
+                      maxPlayers: playerCountMode,
+                      fillBots: true,
+                      autoStart: true,
+                    })
+                  }
+                  className="flex items-center justify-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 px-4 py-3 text-xs font-bold text-zinc-950 transition-colors whitespace-nowrap"
+                >
+                  <Bot className="h-4 w-4" />
+                  <span>
+                    {playerCountMode === 2 ? 'Play 2P vs Bot' : 'Play 4P vs Bots'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={connecting}
+                  onClick={() =>
+                    onJoinRoom({
+                      name: cleanName,
+                      preferredColor,
+                      avatarUrl: avatarUrl || undefined,
+                      createNew: true,
+                      maxPlayers: playerCountMode,
+                      fillBots: false,
+                      autoStart: false,
+                    })
+                  }
+                  className="flex items-center justify-center gap-2 rounded-xl border border-white/15 bg-[#261c16] hover:bg-[#33261e] disabled:opacity-60 px-4 py-3 text-xs font-bold text-white transition-colors whitespace-nowrap"
+                >
+                  <Plus className="h-4 w-4 text-amber-400" />
+                  <span>Create Friends Room</span>
+                </button>
+              </div>
+
+              {/* Join Existing / Invite Code */}
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  maxLength={8}
+                  value={roomCode}
+                  onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
+                  placeholder="Enter Room Code (e.g. ALPHA)"
+                  className="flex-1 rounded-lg border border-white/15 bg-[#0e0a08] px-3 py-2 font-mono-tabular text-xs uppercase text-white placeholder-zinc-500 focus:border-amber-500 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  disabled={connecting}
+                  onClick={() =>
+                    onJoinRoom({
+                      name: cleanName,
+                      preferredColor,
+                      avatarUrl: avatarUrl || undefined,
+                      roomCode: roomCode.trim() || 'ALPHA',
+                      maxPlayers: playerCountMode,
+                    })
+                  }
+                  className="flex items-center justify-center gap-1.5 rounded-lg border border-amber-400/40 bg-amber-500/15 hover:bg-amber-500/25 px-4 py-2 text-xs font-bold text-amber-300 transition-colors whitespace-nowrap"
+                >
+                  <Play className="h-3.5 w-3.5 fill-current" />
+                  <span>{roomCode.trim() ? 'Join Room' : 'Join Public'}</span>
+                </button>
+              </div>
+
+              {/* Open Tables */}
+              <div className="pt-1">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-xs font-semibold text-zinc-400">
+                    Open Tables
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void fetchRooms()}
+                    className="flex items-center gap-1 text-xs text-zinc-400 hover:text-white"
+                  >
+                    <RefreshCw
+                      className={`h-3 w-3 ${loadingRooms ? 'animate-spin' : ''}`}
+                    />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+
+                <div className="space-y-1.5 max-h-32 overflow-y-auto pr-1">
+                  {rooms.map((r) => (
+                    <button
+                      key={r.roomCode}
+                      type="button"
+                      onClick={() => {
+                        setRoomCode(r.roomCode);
+                        onJoinRoom({
+                          name: cleanName,
+                          preferredColor,
+                          avatarUrl: avatarUrl || undefined,
+                          roomCode: r.roomCode,
+                        });
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg border border-white/10 bg-[#1f1712] hover:border-amber-400/50 px-3 py-2 text-left transition-colors"
+                    >
+                      <span className="font-mono-tabular text-xs font-semibold text-white">
+                        {r.roomCode} ·{' '}
+                        <span className="font-sans font-normal text-zinc-400">
+                          {r.maxPlayers}P · {r.phase === 'WAITING' ? 'Open' : 'In Match'}
+                        </span>
+                      </span>
+                      <span className="flex items-center gap-1.5 font-mono-tabular text-xs text-zinc-300">
+                        <Users className="h-3.5 w-3.5 text-amber-400" />
+                        {r.playerCount}/{r.maxPlayers}
+                      </span>
+                    </button>
+                  ))}
+                  {rooms.length === 0 && (
+                    <p className="text-xs text-zinc-500 py-2">
+                      Create a room and share the link with friends, or play vs CPU Bots.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <p className="text-[11px] leading-relaxed text-zinc-500 border-t border-white/10 pt-3">
+              Classic Ludo rules: Roll 6 to exit yard · Safe stars protect tokens ·
+              Capture opponent tokens for a bonus roll.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
